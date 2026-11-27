@@ -1,0 +1,10 @@
+.venv/
+.env
+
+# Local notes (contain secrets)
+*.rtf
+.DS_Store
+__pycache__/
+
+# Submission notes (contain the private live URL)
+submission/

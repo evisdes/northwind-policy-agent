@@ -1,0 +1,33 @@
+# Render Blueprint: deploys the FastAPI backend and the Streamlit UI.
+# Secrets are NOT stored here — Render asks for values marked sync: false.
+services:
+  - type: web
+    name: ask-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: PINECONE_INDEX_NAME
+        value: ask-rag
+      - key: INGEST_TOKEN
+        sync: false
+
+  - type: web
+    name: ask-ui
+    runtime: python
+    plan: free
+    buildCommand: pip install -r ui/requirements.txt
+    startCommand: streamlit run ui/streamlit_app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: API_URL
+        sync: false # set to the ask-api URL, e.g. https://ask-api-xxxx.onrender.com
