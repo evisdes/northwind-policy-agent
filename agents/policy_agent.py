@@ -161,6 +161,11 @@ Finish the job before answering:
 - Only add amounts the user can actually claim from the facts they gave. A cap or limit
   (e.g. a hotel cap per night) is NOT an amount spent: never put it in the total. Instead,
   mention the cap separately and say that part depends on the actual receipt.
+- Caps only ever LOWER a claim. The claimable amount is the SMALLER of (what was actually
+  spent) and (the cap). Example: hotel £95/night with a £120/night cap -> claim £95/night,
+  NOT £120. Nobody can claim more than they spent.
+- Your final answer must use exactly the numbers your calculator returned. Never replace a
+  calculated amount with a different one in the answer.
 
 Rules for the final answer:
 - Use only facts from tool results. Cite the document_id for every fact, like [POL-114].
