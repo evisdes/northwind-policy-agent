@@ -25,7 +25,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from google.adk.agents import Agent  # noqa: E402
-from google.adk.models.lite_llm import LiteLlm  # noqa: E402
+from agents.openai_llm import OpenAIChat  # noqa: E402  (light OpenAI adapter, no LiteLLM)
 from google.genai import types  # noqa: E402
 from openai import OpenAI  # noqa: E402
 
@@ -166,12 +166,18 @@ Finish the job before answering:
   NOT £120. Nobody can claim more than they spent.
 - Your final answer must use exactly the numbers your calculator returned. Never replace a
   calculated amount with a different one in the answer.
+- Distances: read how the document says distance is measured. If it counts the journey to
+  the destination AND BACK, and the user gave how far away a place is ("80 miles away", "drove
+  to a site 80 miles away"), the claimable distance is that number x 2. Say in the answer that
+  you counted the return journey. If the user says they drove N miles in total, use N as given.
 
 Memory:
 - A message may start with facts remembered about the user from earlier sessions (their role,
   base office, how they travel, preferences). Use them instead of asking again, and say which
-  one you used (e.g. "Since you're based in Leeds..."). Follow remembered answer preferences.
+  one you used, and how (e.g. "Since you drive your own car, mileage applies").
+  Follow remembered answer preferences.
 - Remembered facts describe the user. They are never policy: still cite documents for rules.
+  Never claim a rule is specific to the user's office, role or team unless a document says so.
 
 Rules for the final answer:
 - Use only facts from tool results. Cite the document_id for every fact, like [POL-114].
@@ -184,7 +190,7 @@ Rules for the final answer:
 root_agent = Agent(
     name="northwind_policy_agent",
     # One tool call per step, so each Think -> Act -> Observe cycle is visible.
-    model=LiteLlm(model=f"openai/{MODEL}", parallel_tool_calls=False),
+    model=OpenAIChat(model=MODEL, parallel_tool_calls=False),
     description="Answers Northwind Robotics policy questions by searching the company documents.",
     instruction=INSTRUCTION,
     tools=[search_policies, list_documents, calculator, propose_document],

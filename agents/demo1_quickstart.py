@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from google.adk.agents import Agent
-from google.adk.models.lite_llm import LiteLlm
+from agents.openai_llm import OpenAIChat
 
 from agents.trace import run_with_trace
 
@@ -40,7 +40,7 @@ def get_current_time(city: str) -> dict:
 
 root_agent = Agent(
     name="weather_time_agent",
-    model=LiteLlm(model="openai/gpt-4o-mini"),
+    model=OpenAIChat(model="gpt-4o-mini"),
     description="Agent to answer questions about the time and weather in a city.",
     instruction="You are a helpful agent who can answer user questions about the time and weather in a city.",
     tools=[get_weather, get_current_time],
