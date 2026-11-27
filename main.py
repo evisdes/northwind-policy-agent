@@ -79,11 +79,13 @@ class AskResponse(BaseModel):
 
 class AgentRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=MAX_QUESTION_CHARS)
+    # Optional: turns on long-term memory for this user (recall before, write gate after).
+    user_id: str | None = Field(None, max_length=40)
 
 
 class AgentStep(BaseModel):
     step: int
-    type: str  # THINK | ACT | OBSERVE | ANSWER
+    type: str  # RECALL | THINK | ACT | OBSERVE | ANSWER | REMEMBER
     text: str | None = None
     tool: str | None = None
     args: dict | None = None
@@ -104,6 +106,7 @@ class AgentResponse(BaseModel):
     tokens_used: int
     cost_usd: float
     pending_documents: list[PendingDocument] = []  # need human approval before /ingest
+    memory: dict | None = None  # {user_id, recalled, saved, rejected} when user_id was given
 
 
 class IngestRequest(BaseModel):
@@ -283,12 +286,42 @@ async def agent(req: AgentRequest) -> AgentResponse:
     from agents.policy_agent import run_agent  # imported lazily: ADK is slow to load
 
     try:
-        result = await run_agent(req.question)
+        result = await run_agent(req.question, user_id=req.user_id)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Agent error: {type(e).__name__}: {e}")
     if not result["answer"]:
         raise HTTPException(status_code=502, detail="Agent stopped without an answer (step limit reached).")
     return AgentResponse(**result)
+
+
+# --- Long-term memory (memory.py, Pinecone namespace "memory") ------------------------------
+# A user_id is a plain name chosen in the UI, not a login: fine for a course demo, not for
+# real personal data.
+@app.get("/memory/{user_id}")
+def get_memory(user_id: str) -> dict:
+    import memory
+
+    uid = memory.clean_user_id(user_id)
+    if not uid:
+        raise HTTPException(status_code=400, detail="user_id is empty.")
+    memory.decay(uid)
+    return {"user_id": uid, "memories": memory.list_memories(uid)}
+
+
+@app.delete("/memory/{user_id}")
+def forget_all(user_id: str) -> dict:
+    import memory
+
+    uid = memory.clean_user_id(user_id)
+    return {"user_id": uid, "forgotten": memory.forget(uid)}
+
+
+@app.delete("/memory/{user_id}/{memory_id}")
+def forget_one(user_id: str, memory_id: str) -> dict:
+    import memory
+
+    uid = memory.clean_user_id(user_id)
+    return {"user_id": uid, "forgotten": memory.forget(uid, memory_id)}
 
 
 @app.post("/ask", response_model=AskResponse)

@@ -128,7 +128,23 @@ with ask_tab:
                 st.json(data)
 
 # --- Agent: POST /agent ----------------------------------------------------------------
-STEP_STYLE = {"THINK": "🧠 Think", "ACT": "🛠️ Act", "OBSERVE": "👀 Observe", "ANSWER": "✅ Answer"}
+STEP_STYLE = {
+    "RECALL": "📥 Recall from memory",
+    "THINK": "🧠 Think",
+    "ACT": "🛠️ Act",
+    "OBSERVE": "👀 Observe",
+    "ANSWER": "✅ Answer",
+    "REMEMBER": "💾 Write gate",
+}
+
+
+def fetch_memories(user: str) -> list[dict]:
+    try:
+        r = requests.get(f"{api_url}/memory/{user}", timeout=60)
+        return r.json().get("memories", []) if r.ok else []
+    except (requests.RequestException, ValueError):
+        return []
+
 
 with agent_tab:
     st.write(
@@ -139,6 +155,30 @@ with agent_tab:
         "Agent, not workflow: questions need different numbers of searches and sometimes a "
         "calculation, so the model chooses the steps. Ingest stays a fixed workflow."
     )
+
+    # --- Long-term memory: who is talking, and what is remembered about them ---------------
+    user_name = st.text_input(
+        "Your name (turns on memory across sessions)",
+        placeholder="e.g. Alex",
+        help="The agent remembers stable facts about you (role, base office, how you travel, "
+        "preferences) and recalls them in later sessions. Leave empty for no memory.",
+    ).strip()
+    if user_name:
+        mems = fetch_memories(user_name)
+        with st.expander(f"🧠 What I remember about {user_name} ({len(mems)})", expanded=True):
+            if not mems:
+                st.caption("Nothing yet. Tell me something lasting about yourself, e.g. your role or base office.")
+            for m in mems:
+                a, b = st.columns([5, 1])
+                a.markdown(f"- **{m['fact']}**  \n  <small>{m['category']} · from your message: "
+                           f"“{(m.get('source_excerpt') or '')[:80]}…”</small>", unsafe_allow_html=True)
+                if b.button("Forget", key=f"forget_{m['id']}"):
+                    requests.delete(f"{api_url}/memory/{user_name}/{m['id']}", timeout=60)
+                    st.rerun()
+            if mems and st.button("Forget everything about me"):
+                requests.delete(f"{api_url}/memory/{user_name}", timeout=60)
+                st.rerun()
+
     agent_q = st.text_area(
         "Question for the agent",
         placeholder="e.g. I drove 120 miles to a customer and stayed 2 nights. What can I claim?",
@@ -147,7 +187,11 @@ with agent_tab:
     if st.button("Run agent", type="primary", disabled=not agent_q.strip()):
         with st.spinner("Agent is thinking and using tools…"):
             try:
-                r = requests.post(f"{api_url}/agent", json={"question": agent_q}, timeout=180)
+                r = requests.post(
+                    f"{api_url}/agent",
+                    json={"question": agent_q, "user_id": user_name or None},
+                    timeout=240,
+                )
             except requests.RequestException as e:
                 st.error(f"Could not reach the API: {e}")
                 st.stop()
@@ -168,9 +212,27 @@ with agent_tab:
         c2.metric("Tokens used", res["tokens_used"])
         c3.metric("Cost (USD)", f"${res['cost_usd']:.6f}")
 
+        mem = res.get("memory")
+        if mem:
+            if mem["recalled"]:
+                st.info("📥 **Recalled from earlier sessions:** "
+                        + "; ".join(m["fact"].rstrip(".") for m in mem["recalled"]))
+            else:
+                st.caption("📥 Nothing remembered yet for this user.")
+            if mem["saved"]:
+                st.success("💾 **Saved to memory:** " + "; ".join(
+                    s["fact"].rstrip(".") + (f" (replaces: {s['replaced']})" if s.get("replaced") else "")
+                    for s in mem["saved"]))
+            for rj in mem["rejected"]:
+                st.caption(f"🚫 Not saved by the write gate: “{rj['fact']}”, {rj['reason']}")
+
         st.subheader("Decision loop")
         for s in res["steps"]:
             label = STEP_STYLE.get(s["type"], s["type"])
+            if s["type"] in ("RECALL", "REMEMBER"):
+                with st.expander(f"{s['step']}. {label}"):
+                    st.json(s.get("result") or {})
+                continue
             if s["type"] in ("THINK", "ANSWER"):
                 st.markdown(f"**{s['step']}. {label}**")
                 if s["type"] == "THINK":
