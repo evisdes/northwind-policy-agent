@@ -144,3 +144,59 @@ Proof of recall across a restart: session A said "I'm a field engineer based in 
 - **Decay pass:** facts unused for 90 days are forgotten automatically.
 
 The critical rules (no secrets, write gate, memory is not policy, caps only lower a claim) are kept in `CLAUDE.md`, so they survive context compaction.
+
+## Week 5: TRACE (trace, read, analyse, codify, enforce)
+
+**Trace and read.** `scripts/collect_traces.py` runs 20 realistic questions (`eval/trace_cases.json`)
+through the real agent and saves every Think / Act / Observe step to `eval/traces/<label>.jsonl`.
+I read all 20 traces end to end. The notes per trace and the taxonomy are in
+[`eval/open_coding.md`](eval/open_coding.md).
+
+**Failure taxonomy** (ranked by harm × frequency):
+
+| | Category | Example |
+|---|---|---|
+| **F1** | Unfinished calculation: no final figure, or maths done in its head | "60 miles qualifies…" but never says £27 |
+| **F2** | Eligibility condition skipped | 40 miles in total → "£18", although only trips over 50 miles count |
+| **F3** | Stopped at the first rule, missed the exception | 45-day-old receipt → "cannot submit" (director approval is possible) |
+| **F4** | Citation format drift | `[POL-114#6]` instead of `[POL-114]` |
+| **F5** | Messy refusal | padding plus a citation around the refusal sentence |
+
+**Top failure:** F1 + F2, a wrong or missing claim amount, which is the agent's main job.
+
+**Codify.** [`trace_eval.py`](trace_eval.py) has six code-based checks (regex and arithmetic, no LLM),
+each tied to a category: `amount_correct` (F1/F2), `used_calculator` (F1), `content` (F3),
+`citation_format` (F4), `clean_refusal` (F5), `ran_ok` (crashes, 10-call budget).
+
+**Enforce, on demand:**
+- CLI: `.venv/bin/python scripts/run_trace_eval.py --label after --repeat 3`
+  (`--score-only` re-scores saved traces for free)
+- API: `GET /evals` (saved results), `POST /evals/run` (runs the suite now; needs `X-Ingest-Token`
+  because it costs about $0.05 per repeat)
+- Streamlit: the **📊 Evals** tab compares any two runs and has a "Run eval suite" button
+
+**Fix and metric.** Same 20 questions, 3 runs each (60 runs), before and after:
+
+| Check | Before | After |
+|---|---|---|
+| **amount_correct (top failure)** | 71% (15/21) | **86% (18/21)** |
+| used_calculator | 56% (10/18) | 83% (15/18) |
+| citation_format | 57% (31/54) | 94% (51/54) |
+| clean_refusal | 95% (57/60) | 97% (58/60) |
+| content | 82% (27/33) | 88% (29/33) |
+| **runs fully passing** | **28/60** | **48/60** |
+
+The fixes:
+- **F1/F2** (agent instructions): check each rate's condition first (£0 if it fails), and always end with the computed number.
+- **One-way distances**: "N miles away" is one way, so it is doubled.
+- **F4**: chunk ids are no longer shown to the model.
+- **F5**: a refusal is reduced to exactly the refusal sentence.
+
+T02 (the ineligible 40-mile trip) went from 0/3 to 3/3.
+
+**Still open:** F3. T13 still says "cannot submit" in 3 of 3 runs, which makes it the next fix.
+Two after-runs regressed (T04.2 and T18.2 did hotel or meal maths in their head), which is why the
+checks run each case 3 times rather than once.
+
+**Stretch:** `eval/trace_cases.json` is a 20-case golden dataset with expected amounts, facts and
+citations, and every case is tagged with its failure category.

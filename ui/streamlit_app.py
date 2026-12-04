@@ -51,7 +51,7 @@ with st.sidebar:
     ingest_token = st.text_input(
         "Ingest password (INGEST_TOKEN)",
         type="password",
-        help="Only needed to add documents. It is sent to the API and not stored here.",
+        help="Only needed to add documents or run evals. It is sent to the API and not stored here.",
     )
     if st.button("Check connection"):
         try:
@@ -67,7 +67,7 @@ with st.sidebar:
 st.title("📚 RAG Assistant")
 st.caption(f"Backend: `{api_url}` · answers come only from ingested documents")
 
-ask_tab, agent_tab, ingest_tab = st.tabs(["💬 Ask", "🤖 Agent", "📄 Ingest"])
+ask_tab, agent_tab, ingest_tab, evals_tab = st.tabs(["💬 Ask", "🤖 Agent", "📄 Ingest", "📊 Evals"])
 
 # --- Ask: POST /ask --------------------------------------------------------------------
 with ask_tab:
@@ -305,5 +305,109 @@ with ingest_tab:
                 f"({d['tokens_used']} tokens, ${d['cost_usd']:.6f})"
             )
             st.json(d)
+        else:
+            show_error(r)
+
+
+# --- Evals: GET /evals, POST /evals/run (TRACE suite, trace_eval.py) ---------------------
+def _pct(m: dict | None) -> str:
+    if not m or m.get("rate") is None:
+        return "–"
+    return f"{m['rate'] * 100:.0f}% ({m['passed']}/{m['total']})"
+
+
+with evals_tab:
+    st.caption(
+        "TRACE: 20 real questions run through the agent, each scored by code-based checks. "
+        "Every check comes from a failure found by reading real traces."
+    )
+    try:
+        r = requests.get(f"{api_url}/evals", timeout=60)
+        r.raise_for_status()
+        results = r.json()["results"]
+    except (requests.RequestException, ValueError, KeyError) as e:
+        st.error(f"Could not load eval results: {e}")
+        results = []
+
+    if results:
+        labels = [x["label"] for x in results]
+        by_label = {x["label"]: x for x in results}
+        c1, c2 = st.columns(2)
+        before_label = c1.selectbox("Before", labels, index=labels.index("before") if "before" in labels else 0)
+        after_label = c2.selectbox(
+            "After", labels, index=labels.index("after") if "after" in labels else len(labels) - 1)
+        b, a = by_label[before_label], by_label[after_label]
+
+        m1, m2, m3 = st.columns(3)
+        rate_b = b["cases_passed"] / max(b["cases_total"], 1)
+        rate_a = a["cases_passed"] / max(a["cases_total"], 1)
+        m1.metric("Runs fully passing", f"{a['cases_passed']}/{a['cases_total']}",
+                  f"{(rate_a - rate_b) * 100:+.0f} pts vs before")
+        top_b, top_a = b["metrics"]["amount_correct"], a["metrics"]["amount_correct"]
+        m2.metric("Top failure: claim amount right", f"{top_a['rate'] * 100:.0f}%",
+                  f"{(top_a['rate'] - top_b['rate']) * 100:+.0f} pts")
+        m3.metric("Cost of the after run", f"${a['cost_usd']:.3f}",
+                  help=f"{a.get('repeats', 1)} run(s) per question, {a['cases_total']} agent runs in total")
+
+        rows = []
+        for name, m in a["metrics"].items():
+            mb = b["metrics"].get(name)
+            change = "–"
+            if mb and mb.get("rate") is not None and m.get("rate") is not None:
+                change = f"{(m['rate'] - mb['rate']) * 100:+.0f} pts"
+            rows.append({"Check": name, "Failure": m["tag"], f"Before: {before_label}": _pct(mb),
+                         f"After: {after_label}": _pct(m), "Change": change})
+        st.dataframe(rows, hide_index=True, use_container_width=True)
+        with st.expander("What each check tests"):
+            for name, m in a["metrics"].items():
+                st.markdown(f"- `{name}` ({m['tag']}): {m['what']}")
+
+        chart = {
+            "check": list(a["metrics"].keys()) * 2,
+            "run": [f"1 before: {before_label}"] * len(a["metrics"]) + [f"2 after: {after_label}"] * len(a["metrics"]),
+            "pass rate %": [round((b["metrics"].get(k, {}).get("rate") or 0) * 100) for k in a["metrics"]]
+            + [round((m.get("rate") or 0) * 100) for m in a["metrics"].values()],
+        }
+        st.bar_chart(chart, x="check", y="pass rate %", color="run", stack=False, height=280)
+        if a.get("note"):
+            st.caption(f"**{after_label}:** {a['note']}  ·  scored {a.get('scored_at', '')}")
+
+        failing = [(row, n, c) for row in a["rows"] for n, c in row["checks"].items() if c["pass"] is False]
+        with st.expander(f"❌ Failing checks in '{after_label}' ({len(failing)})"):
+            for row, n, c in failing:
+                st.markdown(f"**{row['id']}.{row.get('repeat', 1)}** · `{n}` · {c['why']}  \n"
+                            f"_{row['question']}_  \n> {' '.join(row['answer'].split())[:300]}")
+        with st.expander("🗂️ Failure taxonomy (from reading 20 traces)"):
+            st.markdown(
+                "- **F1 Unfinished calculation**: right rule, but no final figure, or maths done in its head\n"
+                "- **F2 Eligibility condition skipped**: rate applied although its condition fails (40 miles < 50)\n"
+                "- **F3 Missed exception**: stops at the first rule and misses the later \"unless...\"\n"
+                "- **F4 Citation format drift**: cites chunk ids like `POL-114#6` instead of `[POL-114]`\n"
+                "- **F5 Messy refusal**: refusal padded with text and a citation\n\n"
+                "Top failure: **F1 + F2, wrong or missing claim amount**."
+            )
+    else:
+        st.info("No eval results yet. Run the suite below or with scripts/run_trace_eval.py.")
+
+    st.divider()
+    st.subheader("Run the suite now")
+    r1, r2 = st.columns([2, 1])
+    run_label = r1.text_input("Label for this run", value="ui-run", max_chars=40)
+    repeat = r2.selectbox("Runs per question", [1, 2, 3], index=0)
+    st.caption(f"About {repeat * 20} agent calls, ~{repeat * 1.5:.0f} min and ~${repeat * 0.05:.2f}. "
+               "Needs the password in the sidebar.")
+    if st.button("▶️ Run eval suite", type="primary", disabled=not ingest_token):
+        with st.spinner("Running the 20 questions through the agent and scoring them..."):
+            try:
+                r = requests.post(f"{api_url}/evals/run",
+                                  json={"label": run_label, "repeat": repeat},
+                                  headers={"X-Ingest-Token": ingest_token}, timeout=900)
+            except requests.RequestException as e:
+                st.error(f"Could not reach the API: {e}")
+                st.stop()
+        if r.ok:
+            d = r.json()
+            st.success(f"✅ {d['label']}: {d['cases_passed']}/{d['cases_total']} runs fully pass (${d['cost_usd']})")
+            st.rerun()
         else:
             show_error(r)

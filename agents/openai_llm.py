@@ -18,14 +18,19 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 from openai import AsyncOpenAI
 
-_client: AsyncOpenAI | None = None
+import asyncio
+
+_clients: dict[int, AsyncOpenAI] = {}
 
 
 def _openai() -> AsyncOpenAI:
-    global _client
-    if _client is None:
-        _client = AsyncOpenAI()
-    return _client
+    """One client per event loop: an async client's connections belong to the loop that
+    opened them, so reusing it after asyncio.run() starts a new loop fails ("Event loop is closed")."""
+    loop_id = id(asyncio.get_running_loop())
+    if loop_id not in _clients:
+        _clients.clear()  # old loops are gone; don't keep their clients around
+        _clients[loop_id] = AsyncOpenAI()
+    return _clients[loop_id]
 
 
 def _tools(req: LlmRequest) -> list[dict]:

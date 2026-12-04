@@ -324,6 +324,44 @@ def forget_one(user_id: str, memory_id: str) -> dict:
     return {"user_id": uid, "forgotten": memory.forget(uid, memory_id)}
 
 
+# --- TRACE eval suite (trace_eval.py) ----------------------------------------------------------
+# GET  /evals      saved eval results (e.g. "before" and "after" a fix), free to read
+# POST /evals/run  run the 20 cases through the agent now and score them. Costs model calls
+#                  (about $0.05 per repeat), so it needs the X-Ingest-Token password.
+class EvalRunRequest(BaseModel):
+    label: str = Field(default="ui-run", max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    repeat: int = Field(default=1, ge=1, le=3)
+    note: str = Field(default="", max_length=200)
+
+
+_eval_running = False
+
+
+@app.get("/evals")
+def evals() -> dict:
+    import trace_eval
+
+    return {"results": trace_eval.list_results(), "checks": trace_eval.CHECK_INFO}
+
+
+@app.post("/evals/run")
+async def evals_run(req: EvalRunRequest, x_ingest_token: str | None = Header(default=None)) -> dict:
+    global _eval_running
+    expected = os.getenv("INGEST_TOKEN")
+    if not expected or not x_ingest_token or not secrets.compare_digest(x_ingest_token, expected):
+        raise HTTPException(status_code=401, detail="Running evals costs money: send the X-Ingest-Token password.")
+    if _eval_running:
+        raise HTTPException(status_code=409, detail="An eval run is already in progress.")
+    import trace_eval
+
+    _eval_running = True
+    try:
+        traces = await trace_eval.run_cases(trace_eval.load_cases(), req.label, repeat=req.repeat)
+        return trace_eval.score(req.label, traces, note=req.note or "run from the Streamlit UI")
+    finally:
+        _eval_running = False
+
+
 @app.post("/ask", response_model=AskResponse)
 def ask(req: AskRequest) -> AskResponse:
     messages = [{"role": "user", "content": req.question}]
